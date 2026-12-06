@@ -26,8 +26,23 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
     // Runs once per physics step: inject the macro's inputs for this step.
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto& m = tb::Manager::get();
-        if (m.state == tb::State::Replaying && isPlay(this)) m.dispatch(this);
+        bool mine = isPlay(this);
+        if (mine) {
+            m.beginCommands();
+            if (m.state == tb::State::Replaying) m.dispatch(this);
+        }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (mine) m.endCommands();
+    }
+
+    // Per-frame: keep the speed multiplier applied (the game resets it on resume/restart).
+    void update(float dt) {
+        if (isPlay(this)) {
+            auto& m = tb::Manager::get();
+            m.pauseOpen = false;
+            m.enforceScale();
+        }
+        GJBaseGameLayer::update(dt);
     }
 };
 
@@ -80,9 +95,11 @@ class $modify(TBPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         if (!PlayLayer::get()) return;
+        tb::Manager::get().enterPause();
 
         CCNode* icon = CCSprite::create("trashbot-icon.png"_spr);
         bool isSprite = icon != nullptr;
+        if (isSprite) static_cast<CCSprite*>(icon)->setOpacity(tb::ICON_OPACITY);  // faint on purpose
         if (!icon) {
             auto box = tb::makeBox(28.f, 20.f, {0, 0, 0, 180});
             auto l = CCLabelBMFont::create("TB", "bigFont.fnt");
@@ -118,7 +135,7 @@ class $modify(TBPauseLayer, PauseLayer) {
                     else if (!prev || c->getPositionY() < prev->getPositionY()) prev = c;
                 }
                 float step = prev ? prev->getPositionY() - low->getPositionY() : refH + 14.f;
-                item->setPosition({low->getPositionX(), low->getPositionY() - step});
+                item->setPosition({low->getPositionX(), low->getPositionY() - step - 18.f});
             }
             return;
         }

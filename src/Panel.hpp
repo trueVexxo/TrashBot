@@ -9,7 +9,10 @@ namespace tb {
 inline const cocos2d::ccColor3B ACCENT{154, 205, 50};  // yellow-green
 
 // Flat rectangle with a thin accent border. Anchored at its centre.
-cocos2d::CCNode* makeBox(float w, float h, cocos2d::ccColor4B fill);
+cocos2d::CCNode* makeBox(float w, float h, cocos2d::ccColor4B fill, cocos2d::ccColor3B border = ACCENT);
+
+// Opacity of the pause-menu icon (0-255). Low on purpose so it is hard to notice.
+inline constexpr unsigned char ICON_OPACITY = 40;
 
 class Panel : public cocos2d::CCLayerColor {
 public:
@@ -40,6 +43,8 @@ protected:
     cocos2d::CCLabelBMFont* m_speedVal = nullptr;
     cocos2d::CCLabelBMFont* m_sel = nullptr;
     cocos2d::CCLabelBMFont* m_selInfo = nullptr;
+    cocos2d::CCLayerColor* m_dot = nullptr;
+    cocos2d::CCLayerColor* m_bar = nullptr;
     std::vector<MacroInfo> m_list;
     int m_idx = 0;
 };

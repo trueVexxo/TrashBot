@@ -1,5 +1,6 @@
 #include "Manager.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -108,7 +109,7 @@ bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& 
             uint8_t btn = code & 7;
             if (btn < 1 || btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
             prev = fr;
-            out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1)});
+            out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1), uint8_t((code >> 5) & 7)});
         }
         done += n;
     }
@@ -150,9 +151,38 @@ void Manager::setFlag(char const* k, bool v) {
     (void)Mod::get()->saveData();
 }
 void Manager::applyScale(bool force1) {
-    // Speed multiplier applies to the whole level (playing, recording and replaying).
-    float sc = (!force1 && PlayLayer::get()) ? static_cast<float>(speed()) : 1.f;
-    CCDirector::get()->getScheduler()->setTimeScale(sc);
+    auto* sch = CCDirector::get()->getScheduler();
+    if (force1 || !PlayLayer::get()) {
+        sch->setTimeScale(1.f);
+        scaledByUs = false;
+        return;
+    }
+    if (pauseOpen) return;  // menu stays at normal speed; re-applied when the level resumes
+    enforceScale();
+}
+
+// The game resets the scheduler time scale on resume/restart, so this is re-applied every frame.
+void Manager::enforceScale() {
+    auto* sch = CCDirector::get()->getScheduler();
+    float want = static_cast<float>(speed());
+    if (std::abs(want - 1.f) < 1e-3f) {
+        if (scaledByUs) { sch->setTimeScale(1.f); scaledByUs = false; }
+        return;
+    }
+    if (std::abs(sch->getTimeScale() - want) > 1e-4f) sch->setTimeScale(want);
+    scaledByUs = true;
+}
+
+void Manager::enterPause() {
+    pauseOpen = true;
+    if (scaledByUs) CCDirector::get()->getScheduler()->setTimeScale(1.f);
+}
+
+void Manager::beginCommands() {
+    int f = static_cast<int>(frame());
+    if (f != lastProgress) { lastProgress = f; callsAtProgress = 0; }
+    curSub = callsAtProgress++;
+    inCommands = true;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -256,7 +286,9 @@ bool Manager::onButton(bool down, int button, bool p1) {
     auto& h = p1 ? held1 : held2;
     if (state == State::Recording && !injecting && h[button] != down) {
         try {
-            inputs.push_back({frame(), static_cast<uint8_t>(button), down, p1});
+            uint32_t f = frame();
+            uint32_t sub = inCommands ? curSub : (static_cast<int>(f) == lastProgress ? callsAtProgress : 0u);
+            inputs.push_back({f, static_cast<uint8_t>(button), down, p1, static_cast<uint8_t>(std::min<uint32_t>(sub, 7))});
         } catch (std::bad_alloc const&) {
             state = State::Idle;
             error("Out of memory - recording stopped (you can still save)");
@@ -269,6 +301,9 @@ bool Manager::onButton(bool down, int button, bool p1) {
 void Manager::onReset(int f) {
     held1.fill(false);
     held2.fill(false);
+    lastProgress = -1;
+    callsAtProgress = 0;
+    inCommands = false;
     uint32_t fr = f < 0 ? 0u : static_cast<uint32_t>(f);
 
     if (pendingMode != State::Idle) {
@@ -311,10 +346,12 @@ void Manager::onComplete() {
 }
 
 void Manager::dispatch(GJBaseGameLayer* gl) {
-    uint32_t f = frame();
+    uint64_t cur = (uint64_t(frame()) << 8) | curSub;
     injecting = true;
-    while (replayIndex < inputs.size() && inputs[replayIndex].frame <= f) {
-        auto const& in = inputs[replayIndex++];
+    while (replayIndex < inputs.size()) {
+        auto const& in = inputs[replayIndex];
+        if (((uint64_t(in.frame) << 8) | in.sub) > cur) break;
+        replayIndex++;
         gl->handleButton(in.down, in.button, in.p1);
     }
     injecting = false;
@@ -354,7 +391,7 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
         for (size_t i = 0; i < inputs.size(); i++) {
             auto const& in = inputs[i];
             put32(chunk, in.frame);
-            chunk.push_back(uint8_t((in.button & 7) | (in.down ? 8 : 0) | (in.p1 ? 16 : 0)));
+            chunk.push_back(uint8_t((in.button & 7) | (in.down ? 8 : 0) | (in.p1 ? 16 : 0) | ((in.sub & 7) << 5)));
             if (chunk.size() >= 65536 && !(ok = flush())) break;
         }
         if (ok) ok = flush();

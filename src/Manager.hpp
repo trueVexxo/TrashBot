@@ -15,6 +15,7 @@ struct Input {
     uint8_t button;   // 1 = jump, 2 = left, 3 = right
     bool down;
     bool p1;
+    uint8_t sub = 0;  // which processCommands call inside this step (0..7)
 };
 
 // Chunked storage: no big reallocations/copies, 8 bytes per input, no fixed limit.
@@ -73,6 +74,12 @@ public:
     bool injecting = false;
     bool died = false;
     bool wantRestart = false;
+    bool pauseOpen = false;
+    bool scaledByUs = false;
+    bool inCommands = false;
+    int lastProgress = -1;
+    uint32_t callsAtProgress = 0;
+    uint32_t curSub = 0;
     std::array<bool, 4> held1{}, held2{};
 
     // settings (persisted)
@@ -81,6 +88,10 @@ public:
     bool flag(char const* key) const;
     void setFlag(char const* key, bool v);
     void applyScale(bool force1 = false);
+    void enforceScale();   // called every frame while playing
+    void enterPause();
+    void beginCommands();
+    void endCommands() { inCommands = false; }
 
     // helpers
     static uint32_t frame();
