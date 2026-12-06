@@ -2,6 +2,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include "Manager.hpp"
 #include "Panel.hpp"
@@ -34,15 +35,13 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (mine) m.endCommands();
     }
+};
 
-    // Per-frame: keep the speed multiplier applied (the game resets it on resume/restart).
+// ---------------------------------------------------------------- speed multiplier
+// Scales the time every scheduled update receives while a level is running (not in menus/pause).
+class $modify(TBScheduler, CCScheduler) {
     void update(float dt) {
-        if (isPlay(this)) {
-            auto& m = tb::Manager::get();
-            m.pauseOpen = false;
-            m.enforceScale();
-        }
-        GJBaseGameLayer::update(dt);
+        CCScheduler::update(dt * tb::Manager::get().timeFactor());
     }
 };
 

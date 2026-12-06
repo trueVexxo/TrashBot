@@ -88,7 +88,9 @@ public:
     bool flag(char const* key) const;
     void setFlag(char const* key, bool v);
     void applyScale(bool force1 = false);
-    void enforceScale();   // called every frame while playing
+    void enforceScale() {}  // (kept for compatibility; speed is applied in the scheduler hook)
+    float timeFactor();     // multiplier applied to game time by the CCScheduler hook
+    void rebuildHeld();
     void enterPause();
     void beginCommands();
     void endCommands() { inCommands = false; }

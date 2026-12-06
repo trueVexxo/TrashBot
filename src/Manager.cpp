@@ -150,32 +150,27 @@ void Manager::setFlag(char const* k, bool v) {
     Mod::get()->setSavedValue<bool>(k, v);
     (void)Mod::get()->saveData();
 }
-void Manager::applyScale(bool force1) {
-    auto* sch = CCDirector::get()->getScheduler();
-    if (force1 || !PlayLayer::get()) {
-        sch->setTimeScale(1.f);
-        scaledByUs = false;
-        return;
-    }
-    if (pauseOpen) return;  // menu stays at normal speed; re-applied when the level resumes
-    enforceScale();
+void Manager::applyScale(bool) {
+    // Nothing to do: the speed multiplier is applied by the CCScheduler::update hook (Hooks.cpp),
+    // which calls timeFactor() every frame. The game's own time-scale value is left untouched.
 }
 
-// The game resets the scheduler time scale on resume/restart, so this is re-applied every frame.
-void Manager::enforceScale() {
-    auto* sch = CCDirector::get()->getScheduler();
-    float want = static_cast<float>(speed());
-    if (std::abs(want - 1.f) < 1e-3f) {
-        if (scaledByUs) { sch->setTimeScale(1.f); scaledByUs = false; }
-        return;
-    }
-    if (std::abs(sch->getTimeScale() - want) > 1e-4f) sch->setTimeScale(want);
-    scaledByUs = true;
+float Manager::timeFactor() {
+    if (!PlayLayer::get()) return 1.f;
+    auto* scene = CCDirector::get()->getRunningScene();
+    if (scene && scene->getChildByType<PauseLayer>(0)) return 1.f;  // menus stay at normal speed
+    return static_cast<float>(speed());
 }
 
-void Manager::enterPause() {
-    pauseOpen = true;
-    if (scaledByUs) CCDirector::get()->getScheduler()->setTimeScale(1.f);
+void Manager::enterPause() { pauseOpen = true; }
+
+void Manager::rebuildHeld() {
+    held1.fill(false);
+    held2.fill(false);
+    for (size_t i = 0; i < inputs.size(); i++) {
+        auto const& in = inputs[i];
+        if (in.button < 4) (in.p1 ? held1 : held2)[in.button] = in.down;
+    }
 }
 
 void Manager::beginCommands() {
@@ -284,7 +279,7 @@ bool Manager::onButton(bool down, int button, bool p1) {
     if (replaying && !injecting) return false;  // user input is ignored while a macro drives the player
     if (button < 0 || button > 3) return true;
     auto& h = p1 ? held1 : held2;
-    if (state == State::Recording && !injecting && h[button] != down) {
+    if (state == State::Recording && !injecting) {  // record exactly what the game receives
         try {
             uint32_t f = frame();
             uint32_t sub = inCommands ? curSub : (static_cast<int>(f) == lastProgress ? callsAtProgress : 0u);
@@ -322,6 +317,7 @@ void Manager::onReset(int f) {
     if (state == State::Recording) {
         // dropped attempt: discard inputs that belong to the rewound timeline
         while (!inputs.empty() && inputs.back().frame >= fr) inputs.pop_back();
+        rebuildHeld();  // button state at the checkpoint = state after the kept inputs
         return;
     }
     if (state == State::Replaying || state == State::ReplayPaused) {
