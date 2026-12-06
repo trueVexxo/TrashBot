@@ -1,0 +1,14 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"android": "2.2091"
+	},
+	"version": "v1.0.0",
+	"id": "trashbot.trashbot",
+	"name": "TrashBot",
+	"developer": "TrashBot",
+	"description": "Lightweight macro recorder and replay bot, opened from the pause menu.",
+	"resources": {
+		"sprites": ["resources/*.png"]
+	}
+}
