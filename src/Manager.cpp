@@ -27,9 +27,8 @@ uint32_t fnv(uint8_t const* p, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
     return h;
 }
-
 fs::path macroDir() {
-    fs::path d = fs::path(Mod::get()->getSaveDir().toString()) / "macros";
+fs::path d = fs::path([](auto const& p) { if constexpr (requires { p.string(); }) return std::string(p.string()); else if constexpr (requires { p.str(); }) return std::string(p.str()); else return std::string(p.c_str()); }(Mod::get()->getSaveDir())) / "macros";
     std::error_code ec;
     fs::create_directories(d, ec);
     return d;
