@@ -3,7 +3,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
+#include <cstdio>
 
 using namespace geode::prelude;
 namespace fs = std::filesystem;
@@ -55,15 +55,34 @@ uint32_t levelId(PlayLayer* pl) {
     return id < 0 ? 0u : static_cast<uint32_t>(id);
 }
 
+// Plain C stdio wrapper. C++ iostream file classes crash on Android here: the game's libc++ and
+// the mod's libc++ disagree about iostream internals, so iostreams are avoided completely.
+struct CFile {
+    FILE* f = nullptr;
+    CFile(fs::path const& p, char const* mode) { f = std::fopen(p.string().c_str(), mode); }
+    ~CFile() { if (f) std::fclose(f); }
+    CFile(CFile const&) = delete;
+    CFile& operator=(CFile const&) = delete;
+    explicit operator bool() const { return f != nullptr; }
+    bool read(void* b, size_t n) { return std::fread(b, 1, n, f) == n; }
+    bool write(void const* b, size_t n) { return std::fwrite(b, 1, n, f) == n; }
+    bool close() {
+        if (!f) return true;
+        int r = std::fclose(f);
+        f = nullptr;
+        return r == 0;
+    }
+};
+
 // Streaming loader: reads the file in small chunks, so memory use is just the stored inputs.
 bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& frames, std::string& err) {
     std::error_code ec;
     auto size = fs::file_size(path, ec);
     if (ec || size < HEADER + 4) { err = "Bad file size"; return false; }
-    std::ifstream f(path, std::ios::binary);
+    CFile f(path, "rb");
     if (!f) { err = "Could not open file"; return false; }
     uint8_t h[HEADER];
-    if (!f.read(reinterpret_cast<char*>(h), HEADER)) { err = "Short header"; return false; }
+    if (!f.read(h, HEADER)) { err = "Short header"; return false; }
     if (std::memcmp(h, MAGIC, 4) != 0) { err = "Not a TrashBot macro"; return false; }
     level = get32(h + 4);
     frames = get32(h + 8);
@@ -77,7 +96,7 @@ bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& 
     uint64_t done = 0;
     while (done < count) {
         size_t n = static_cast<size_t>(std::min<uint64_t>(PER_READ, count - done));
-        if (!f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(n * ENTRY))) {
+        if (!f.read(buf.data(), n * ENTRY)) {
             err = "Read error";
             return false;
         }
@@ -94,7 +113,7 @@ bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& 
         done += n;
     }
     uint8_t tail[4];
-    if (!f.read(reinterpret_cast<char*>(tail), 4)) { err = "Missing checksum"; return false; }
+    if (!f.read(tail, 4)) { err = "Missing checksum"; return false; }
     if (get32(tail) != hash) { err = "Checksum mismatch"; return false; }
     if (count && frames != prev) { err = "Frame count mismatch"; return false; }
     return true;
@@ -314,7 +333,7 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
     auto path = dir / (name + ".tbm");
     auto tmp = dir / (name + ".tmp");
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        CFile f(tmp, "wb");
         if (!f) { error("Could not create macro file"); return false; }
 
         // stream in small chunks so no huge temporary buffer is needed
@@ -323,9 +342,9 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
         uint32_t hash = 2166136261u;
         auto flush = [&]() {
             hash = fnvUpdate(hash, chunk.data(), chunk.size());
-            f.write(reinterpret_cast<char const*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            bool w = f.write(chunk.data(), chunk.size());
             chunk.clear();
-            return static_cast<bool>(f);
+            return w;
         };
         bool ok = true;
         chunk.insert(chunk.end(), MAGIC, MAGIC + 4);
@@ -341,9 +360,8 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
         if (ok) ok = flush();
         if (ok) {
             put32(chunk, hash);  // checksum itself is not hashed
-            f.write(reinterpret_cast<char const*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
-            f.flush();
-            ok = static_cast<bool>(f);
+            ok = f.write(chunk.data(), chunk.size());
+            if (!f.close()) ok = false;
         }
         if (!ok) {
             f.close();
@@ -412,8 +430,8 @@ std::vector<MacroInfo> Manager::list() {
         MacroInfo mi;
         mi.name = e.path().stem().string();
         uint8_t h[HEADER];
-        std::ifstream f(e.path(), std::ios::binary);
-        if (f.read(reinterpret_cast<char*>(h), HEADER) && std::memcmp(h, MAGIC, 4) == 0) {
+        CFile f(e.path(), "rb");
+        if (f && f.read(h, HEADER) && std::memcmp(h, MAGIC, 4) == 0) {
             mi.frames = get32(h + 8);
             mi.count = get32(h + 12);
         } else {
