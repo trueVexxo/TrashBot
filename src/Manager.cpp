@@ -14,7 +14,6 @@ namespace {
 constexpr char MAGIC[4] = {'T', 'B', 'M', '1'};
 constexpr size_t HEADER = 16;  // magic + level + frames + count
 constexpr size_t ENTRY = 5;    // frame(u32) + code(u8)
-constexpr uint32_t MAX_INPUTS = 2000000;
 
 void put32(std::vector<uint8_t>& b, uint32_t v) {
     for (int i = 0; i < 4; i++) b.push_back((v >> (8 * i)) & 0xFF);
@@ -22,13 +21,14 @@ void put32(std::vector<uint8_t>& b, uint32_t v) {
 uint32_t get32(uint8_t const* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
-uint32_t fnv(uint8_t const* p, size_t n) {
-    uint32_t h = 2166136261u;
+uint32_t fnvUpdate(uint32_t h, uint8_t const* p, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
     return h;
 }
+uint32_t fnv(uint8_t const* p, size_t n) { return fnvUpdate(2166136261u, p, n); }
+
 fs::path macroDir() {
-fs::path d = fs::path([](auto const& p) { if constexpr (requires { p.string(); }) return std::string(p.string()); else if constexpr (requires { p.str(); }) return std::string(p.str()); else return std::string(p.c_str()); }(Mod::get()->getSaveDir())) / "macros";
+    fs::path d = fs::path([](auto const& p) { if constexpr (requires { p.string(); }) return std::string(p.string()); else if constexpr (requires { p.str(); }) return std::string(p.str()); else return std::string(p.c_str()); }(Mod::get()->getSaveDir())) / "macros";
     std::error_code ec;
     fs::create_directories(d, ec);
     return d;
@@ -55,27 +55,47 @@ uint32_t levelId(PlayLayer* pl) {
     return id < 0 ? 0u : static_cast<uint32_t>(id);
 }
 
-bool parseMacro(std::vector<uint8_t> const& b, uint32_t& level, uint32_t& frames,
-                std::vector<Input>& out, std::string& err) {
-    if (b.size() < HEADER + 4) { err = "File too small"; return false; }
-    if (std::memcmp(b.data(), MAGIC, 4) != 0) { err = "Not a TrashBot macro"; return false; }
-    level = get32(&b[4]);
-    frames = get32(&b[8]);
-    uint32_t count = get32(&b[12]);
-    if (count > MAX_INPUTS || b.size() != HEADER + size_t(count) * ENTRY + 4) { err = "Invalid size"; return false; }
-    if (get32(&b[b.size() - 4]) != fnv(b.data(), b.size() - 4)) { err = "Checksum mismatch"; return false; }
-    out.clear();
-    out.reserve(count);
+// Streaming loader: reads the file in small chunks, so memory use is just the stored inputs.
+bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& frames, std::string& err) {
+    std::error_code ec;
+    auto size = fs::file_size(path, ec);
+    if (ec || size < HEADER + 4) { err = "Bad file size"; return false; }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { err = "Could not open file"; return false; }
+    uint8_t h[HEADER];
+    if (!f.read(reinterpret_cast<char*>(h), HEADER)) { err = "Short header"; return false; }
+    if (std::memcmp(h, MAGIC, 4) != 0) { err = "Not a TrashBot macro"; return false; }
+    level = get32(h + 4);
+    frames = get32(h + 8);
+    uint32_t count = get32(h + 12);
+    if (uint64_t(HEADER) + uint64_t(count) * ENTRY + 4 != uint64_t(size)) { err = "Invalid size"; return false; }
+
+    uint32_t hash = fnvUpdate(2166136261u, h, HEADER);
+    constexpr size_t PER_READ = 8192;
+    std::vector<uint8_t> buf(PER_READ * ENTRY);
     uint32_t prev = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t const* p = &b[HEADER + size_t(i) * ENTRY];
-        uint32_t fr = get32(p);
-        uint8_t code = p[4];
-        uint8_t btn = code & 7;
-        if (btn < 1 || btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
-        prev = fr;
-        out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1)});
+    uint64_t done = 0;
+    while (done < count) {
+        size_t n = static_cast<size_t>(std::min<uint64_t>(PER_READ, count - done));
+        if (!f.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(n * ENTRY))) {
+            err = "Read error";
+            return false;
+        }
+        hash = fnvUpdate(hash, buf.data(), n * ENTRY);
+        for (size_t i = 0; i < n; i++) {
+            uint8_t const* p = &buf[i * ENTRY];
+            uint32_t fr = get32(p);
+            uint8_t code = p[4];
+            uint8_t btn = code & 7;
+            if (btn < 1 || btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
+            prev = fr;
+            out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1)});
+        }
+        done += n;
     }
+    uint8_t tail[4];
+    if (!f.read(reinterpret_cast<char*>(tail), 4)) { err = "Missing checksum"; return false; }
+    if (get32(tail) != hash) { err = "Checksum mismatch"; return false; }
     if (count && frames != prev) { err = "Frame count mismatch"; return false; }
     return true;
 }
@@ -110,9 +130,10 @@ void Manager::setFlag(char const* k, bool v) {
     Mod::get()->setSavedValue<bool>(k, v);
     (void)Mod::get()->saveData();
 }
-void Manager::applyScale() {
-    bool replaying = state == State::Replaying || state == State::ReplayPaused;
-    CCDirector::get()->getScheduler()->setTimeScale(replaying ? static_cast<float>(speed()) : 1.f);
+void Manager::applyScale(bool force1) {
+    // Speed multiplier applies to the whole level (playing, recording and replaying).
+    float sc = (!force1 && PlayLayer::get()) ? static_cast<float>(speed()) : 1.f;
+    CCDirector::get()->getScheduler()->setTimeScale(sc);
 }
 
 // ---------------------------------------------------------------- helpers
@@ -133,7 +154,6 @@ bool Manager::beginRecord() {
     if (state == State::Recording) { error("Already recording"); return false; }
     if (state != State::Idle) stopReplay();
     inputs.clear();
-    inputs.reserve(4096);
     macroName = "(unsaved)";
     macroLevel = levelId(pl);
     pendingMode = State::Recording;
@@ -206,7 +226,7 @@ void Manager::reset() {
     injecting = died = wantRestart = false;
     held1.fill(false);
     held2.fill(false);
-    applyScale();
+    applyScale(true);
 }
 
 // ---------------------------------------------------------------- game hooks
@@ -216,7 +236,12 @@ bool Manager::onButton(bool down, int button, bool p1) {
     if (button < 0 || button > 3) return true;
     auto& h = p1 ? held1 : held2;
     if (state == State::Recording && !injecting && h[button] != down) {
-        inputs.push_back({frame(), static_cast<uint8_t>(button), down, p1});
+        try {
+            inputs.push_back({frame(), static_cast<uint8_t>(button), down, p1});
+        } catch (std::bad_alloc const&) {
+            state = State::Idle;
+            error("Out of memory - recording stopped (you can still save)");
+        }
     }
     h[button] = down;
     return true;
@@ -251,8 +276,7 @@ void Manager::onReset(int f) {
             info("Replay stopped (player died)");
         } else {
             state = State::Replaying;
-            replayIndex = std::lower_bound(inputs.begin(), inputs.end(), fr,
-                              [](Input const& i, uint32_t v) { return i.frame < v; }) - inputs.begin();
+            replayIndex = inputs.lowerBound(fr);
         }
         died = false;
     }
@@ -284,17 +308,7 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
     std::string name = sanitize(rawName);
     if (name.empty()) name = fmt::format("macro_{}", static_cast<unsigned>(std::time(nullptr) % 100000));
 
-    std::vector<uint8_t> buf;
-    buf.reserve(HEADER + inputs.size() * ENTRY + 4);
-    buf.insert(buf.end(), MAGIC, MAGIC + 4);
-    put32(buf, macroLevel);
-    put32(buf, inputs.back().frame);
-    put32(buf, static_cast<uint32_t>(inputs.size()));
-    for (auto const& in : inputs) {
-        put32(buf, in.frame);
-        buf.push_back(uint8_t((in.button & 7) | (in.down ? 8 : 0) | (in.p1 ? 16 : 0)));
-    }
-    put32(buf, fnv(buf.data(), buf.size()));
+    if (inputs.size() > UINT32_MAX) { error("Too many inputs to save"); return false; }
 
     auto dir = macroDir();
     auto path = dir / (name + ".tbm");
@@ -302,9 +316,37 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) { error("Could not create macro file"); return false; }
-        f.write(reinterpret_cast<char const*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        f.flush();
-        if (!f) {
+
+        // stream in small chunks so no huge temporary buffer is needed
+        std::vector<uint8_t> chunk;
+        chunk.reserve(65536 + 16);
+        uint32_t hash = 2166136261u;
+        auto flush = [&]() {
+            hash = fnvUpdate(hash, chunk.data(), chunk.size());
+            f.write(reinterpret_cast<char const*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            chunk.clear();
+            return static_cast<bool>(f);
+        };
+        bool ok = true;
+        chunk.insert(chunk.end(), MAGIC, MAGIC + 4);
+        put32(chunk, macroLevel);
+        put32(chunk, inputs.back().frame);
+        put32(chunk, static_cast<uint32_t>(inputs.size()));
+        for (size_t i = 0; i < inputs.size(); i++) {
+            auto const& in = inputs[i];
+            put32(chunk, in.frame);
+            chunk.push_back(uint8_t((in.button & 7) | (in.down ? 8 : 0) | (in.p1 ? 16 : 0)));
+            if (chunk.size() >= 65536 && !(ok = flush())) break;
+        }
+        if (ok) ok = flush();
+        if (ok) {
+            put32(chunk, hash);  // checksum itself is not hashed
+            f.write(reinterpret_cast<char const*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            f.flush();
+            ok = static_cast<bool>(f);
+        }
+        if (!ok) {
+            f.close();
             std::error_code ec;
             fs::remove(tmp, ec);
             error("Failed to save macro");
@@ -331,16 +373,20 @@ bool Manager::loadMacro(std::string const& name) {
     auto path = macroDir() / (name + ".tbm");
     std::error_code ec;
     if (!fs::exists(path, ec)) { error("Macro file not found"); return false; }
-    std::ifstream f(path, std::ios::binary);
-    if (!f) { error("Could not open macro"); return false; }
-    std::vector<uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::vector<Input> parsed;
+    InputStore parsed;
     uint32_t level = 0, frames = 0;
     std::string err;
-    if (!parseMacro(buf, level, frames, parsed, err)) { error("Corrupted macro: " + err); return false; }
+    bool ok = false;
+    try {
+        ok = loadFile(path, parsed, level, frames, err);
+    } catch (std::bad_alloc const&) {
+        error("Out of memory while loading macro");
+        return false;
+    }
+    if (!ok) { error("Corrupted macro: " + err); return false; }
     if (parsed.empty()) { error("Macro is empty"); return false; }
     if (state != State::Idle) stopReplay();
-    inputs = std::move(parsed);
+    inputs.swap(parsed);
     macroName = name;
     macroLevel = level;
     info(fmt::format("Loaded '{}' ({} inputs)", name, inputs.size()));

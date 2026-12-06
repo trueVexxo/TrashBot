@@ -2,6 +2,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 #include "Manager.hpp"
 #include "Panel.hpp"
 #include "Hud.hpp"
@@ -34,6 +35,7 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
 class $modify(TBPlayLayer, PlayLayer) {
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
+        tb::Manager::get().applyScale();
         if (m_uiLayer) m_uiLayer->addChild(tb::Hud::create(), 50);
     }
 
@@ -104,14 +106,14 @@ class $modify(TBPauseLayer, PauseLayer) {
             icon->setPosition(item->getContentSize() / 2);
 
             right->addChild(item);
-            if (right->getLayout()) {
+            if (false) {
                 right->updateLayout();  // layout stacks it under the eye
             } else {
                 // No layout: put it one slot below the lowest button, same x and spacing.
                 CCNode* low = nullptr;
                 CCNode* prev = nullptr;
                 for (auto* c : CCArrayExt<CCNode*>(right->getChildren())) {
-                    if (c == item) continue;
+                    if (c == item || !c->isVisible()) continue;
                     if (!low || c->getPositionY() < low->getPositionY()) { prev = low; low = c; }
                     else if (!prev || c->getPositionY() < prev->getPositionY()) prev = c;
                 }
@@ -150,5 +152,14 @@ class $modify(TBPauseLayer, PauseLayer) {
     void onResume(CCObject* s) {
         tb::Manager::get().resumeReplay();
         PauseLayer::onResume(s);
+    }
+};
+
+// Safety net: never leave the game running at a changed speed once back in the menus.
+class $modify(TBMenuLayer, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        tb::Manager::get().reset();
+        return true;
     }
 };

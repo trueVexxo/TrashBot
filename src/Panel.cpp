@@ -11,7 +11,7 @@ constexpr float W = 380.f, H = 262.f;
 enum Tag { REC = 1, STOP, PLAY, PAUSE, SAVE, LOAD, DEL, RESTART, PREV, NEXT, SPD_DN, SPD_UP, CLOSE };
 
 constexpr char const* TOGGLE_KEYS[] = {"autoRestart", "loop", "inputViz", "recInfo", "confirm"};
-constexpr double SPEEDS[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+constexpr double SPEEDS[] = {0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0};
 
 CCLabelBMFont* makeLabel(CCNode* parent, char const* text, float scale, CCPoint pos,
                          CCPoint anchor = {0.f, 0.5f}, char const* font = "chatFont.fnt") {
@@ -125,8 +125,8 @@ bool Panel::init(PauseLayer* pause) {
     m_input->setScale(0.85f);
     m_input->setPosition({12 + 250 * 0.85f / 2, 102});
     m_root->addChild(m_input, 4);
-    // m_input->getInputNode()->setTouchPriority(-600);
     if (auto node = m_input->getChildByType<CCTextInputNode>(0)) node->setTouchPriority(-600);
+
     // macro selector
     addBtn(m_menu, this, menu_selector(Panel::onButton), "<", 24, 24, {24, 74}, PREV);
     addBtn(m_menu, this, menu_selector(Panel::onButton), ">", 24, 24, {W - 24, 74}, NEXT);
