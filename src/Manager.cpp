@@ -29,7 +29,7 @@ uint32_t fnv(uint8_t const* p, size_t n) {
 }
 
 fs::path macroDir() {
-    auto d = Mod::get()->getSaveDir() / "macros";
+    fs::path d = fs::path(Mod::get()->getSaveDir().toString()) / "macros";
     std::error_code ec;
     fs::create_directories(d, ec);
     return d;
