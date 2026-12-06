@@ -23,10 +23,10 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
     }
 
     // Runs once per physics step: inject the macro's inputs for this step.
-    void processCommands(float dt) {
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto& m = tb::Manager::get();
         if (m.state == tb::State::Replaying && isPlay(this)) m.dispatch(this);
-        GJBaseGameLayer::processCommands(dt);
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }
 };
 
