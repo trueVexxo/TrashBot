@@ -30,6 +30,7 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
         bool mine = isPlay(this);
         if (mine) {
             m.beginCommands();
+            if (m.state == tb::State::Recording) m.recordSync(this);
             if (m.state == tb::State::Replaying) m.dispatch(this);
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);

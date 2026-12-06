@@ -120,7 +120,7 @@ bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& 
             uint32_t fr = get32(p);
             uint8_t code = p[4];
             uint8_t btn = code & 7;
-            if (btn < 1 || btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
+            if (btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
             prev = fr;
             out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1), uint8_t((code >> 5) & 7),
                            getF(p + 5), getF(p + 9), getF(p + 13), getF(p + 17)});
@@ -183,7 +183,7 @@ void Manager::rebuildHeld() {
     held2.fill(false);
     for (size_t i = 0; i < inputs.size(); i++) {
         auto const& in = inputs[i];
-        if (in.button < 4) (in.p1 ? held1 : held2)[in.button] = in.down;
+        if (in.button > 0 && in.button < 4) (in.p1 ? held1 : held2)[in.button] = in.down;
     }
 }
 
@@ -211,9 +211,6 @@ bool Manager::beginRecord() {
     if (!pl) { error("Open a level first"); return false; }
     if (state == State::Recording) { error("Already recording"); return false; }
     if (state != State::Idle) stopReplay();
-    inputs.clear();
-    macroName = "(unsaved)";
-    macroLevel = levelId(pl);
     pendingMode = State::Recording;
     pl->resetLevel();
     if (state != State::Recording) { pendingMode = State::Idle; return false; }
@@ -241,8 +238,8 @@ bool Manager::beginReplay() {
 void Manager::stop() {
     if (state == State::Recording) {
         state = State::Idle;
-        if (inputs.empty()) error("Empty recording");
-        else info(fmt::format("Recorded {} inputs", inputs.size()));
+        if (inputCount() == 0) error("Empty recording");
+        else info(fmt::format("Recorded {} inputs", inputCount()));
     } else if (state == State::Replaying || state == State::ReplayPaused) {
         stopReplay();
         info("Replay stopped");
@@ -317,6 +314,34 @@ bool Manager::onButton(GJBaseGameLayer* gl, bool down, int button, bool p1) {
     return true;
 }
 
+void Manager::trimFrom(uint32_t fr) {
+    while (!inputs.empty() && inputs.back().frame >= fr) {
+        if (inputs.back().button == 0 && syncs) syncs--;
+        inputs.pop_back();
+    }
+}
+
+// Every 16 physics steps while recording: store the player state (no button). During replay it keeps
+// the player on the recorded path even in long stretches with no inputs.
+void Manager::recordSync(GJBaseGameLayer* gl) {
+    if (state != State::Recording || !gl || !gl->m_player1) return;
+    uint32_t f = frame();
+    if (f % 16 != 0 || curSub != 0) return;
+    try {
+        Input in{f, 0, false, true, 0};
+        auto pos = gl->m_player1->getPosition();
+        in.x = pos.x;
+        in.y = pos.y;
+        in.rot = gl->m_player1->getRotation();
+        in.yv = static_cast<float>(gl->m_player1->m_yVelocity);
+        inputs.push_back(in);
+        syncs++;
+    } catch (std::bad_alloc const&) {
+        state = State::Idle;
+        error("Out of memory - recording stopped (you can still save)");
+    }
+}
+
 void Manager::onReset(int f) {
     held1.fill(false);
     held2.fill(false);
@@ -328,19 +353,31 @@ void Manager::onReset(int f) {
     if (pendingMode != State::Idle) {
         auto mode = pendingMode;
         pendingMode = State::Idle;
-        if (fr != 0) {
-            error("Start from the level beginning (no checkpoint/start pos)");
-            return;
+        uint32_t lvl = levelId(PlayLayer::get());
+        if (mode == State::Recording) {
+            if (fr == 0) {
+                // fresh recording from the level start
+                inputs.clear();
+                syncs = 0;
+                macroName = "(unsaved)";
+                macroLevel = lvl;
+            } else {
+                // practice mode: continue the current macro from this checkpoint (checkpoints untouched)
+                if (inputs.empty()) { error("Record from the start first, then continue from checkpoints"); return; }
+                if (macroLevel && macroLevel != lvl) { error("Macro belongs to another level"); return; }
+                trimFrom(fr);
+                rebuildHeld();
+            }
         }
         state = mode;
-        replayIndex = 0;
+        replayIndex = inputs.lowerBound(fr);  // replay can also start from a practice checkpoint
         died = false;
         applyScale();
         return;
     }
     if (state == State::Recording) {
         // dropped attempt: discard inputs that belong to the rewound timeline
-        while (!inputs.empty() && inputs.back().frame >= fr) inputs.pop_back();
+        trimFrom(fr);
         rebuildHeld();  // button state at the checkpoint = state after the kept inputs
         return;
     }
@@ -373,15 +410,16 @@ void Manager::dispatch(GJBaseGameLayer* gl) {
         if (((uint64_t(in.frame) << 8) | in.sub) > cur) break;
         replayIndex++;
         if (fixOn && !std::isnan(in.x)) {
-            // snap the player to the recorded state (fixes practice-mode / checkpoint drift)
+            // snap the player back to the recorded state when it drifted (checkpoint/practice drift)
             PlayerObject* pl = in.p1 ? gl->m_player1 : gl->m_player2;
             if (pl) {
-                pl->setPosition({in.x, in.y});
-                pl->setRotation(in.rot);
-                pl->m_yVelocity = in.yv;
+                auto cur = pl->getPosition();
+                if (std::fabs(cur.x - in.x) > 0.0005f || std::fabs(cur.y - in.y) > 0.0005f) pl->setPosition({in.x, in.y});
+                if (std::fabs(pl->getRotation() - in.rot) > 0.01f) pl->setRotation(in.rot);
+                if (std::fabs(static_cast<float>(pl->m_yVelocity) - in.yv) > 1e-4f) pl->m_yVelocity = in.yv;
             }
         }
-        gl->handleButton(in.down, in.button, in.p1);
+        if (in.button != 0) gl->handleButton(in.down, in.button, in.p1);
     }
     injecting = false;
 }
@@ -389,7 +427,7 @@ void Manager::dispatch(GJBaseGameLayer* gl) {
 // ---------------------------------------------------------------- storage
 bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
     if (state == State::Recording) { error("Stop recording first"); return false; }
-    if (inputs.empty()) { error("Empty recording, nothing to save"); return false; }
+    if (inputCount() == 0) { error("Empty recording, nothing to save"); return false; }
     std::string name = sanitize(rawName);
     if (name.empty()) name = fmt::format("macro_{}", static_cast<unsigned>(std::time(nullptr) % 100000));
 
@@ -475,9 +513,11 @@ bool Manager::loadMacro(std::string const& name) {
     if (parsed.empty()) { error("Macro is empty"); return false; }
     if (state != State::Idle) stopReplay();
     inputs.swap(parsed);
+    syncs = 0;
+    for (size_t i = 0; i < inputs.size(); i++) if (inputs[i].button == 0) syncs++;
     macroName = name;
     macroLevel = level;
-    info(fmt::format("Loaded '{}' ({} inputs)", name, inputs.size()));
+    info(fmt::format("Loaded '{}' ({} inputs)", name, inputCount()));
     return true;
 }
 

@@ -77,6 +77,7 @@ public:
     bool injecting = false;
     bool died = false;
     bool wantRestart = false;
+    size_t syncs = 0;  // sync-only entries (button 0) inside `inputs`
     bool pauseOpen = false;
     bool fixOn = true;  // apply recorded player state during replay
     bool scaledByUs = false;
@@ -95,6 +96,9 @@ public:
     void enforceScale() {}  // (kept for compatibility; speed is applied in the scheduler hook)
     float timeFactor();     // multiplier applied to game time by the CCScheduler hook
     void rebuildHeld();
+    void trimFrom(uint32_t frame);
+    void recordSync(GJBaseGameLayer* gl);
+    size_t inputCount() const { return inputs.size() - syncs; }
     void enterPause();
     void beginCommands();
     void endCommands() { inCommands = false; }

@@ -207,7 +207,7 @@ void Panel::refresh(float) {
 
     setTxt(m_status, fmt::format("Status: {}", st), 175, 0.55f);
     setTxt(m_name, fmt::format("Macro: {}", m.macroName), 175, 0.55f);
-    setTxt(m_count, fmt::format("Inputs: {}", m.inputs.size()), 165, 0.55f);
+    setTxt(m_count, fmt::format("Inputs: {}", m.inputCount()), 165, 0.55f);
     if (m.state == State::Recording)
         setTxt(m_time, fmt::format("Time: {:.1f}s", f / Manager::TPS), 165, 0.55f);
     else if (replay && total > 0)
@@ -231,7 +231,7 @@ void Panel::refresh(float) {
     } else {
         auto const& mi = m_list[m_idx];
         setTxt(m_sel, fmt::format("{}/{}  {}", m_idx + 1, m_list.size(), mi.name), 260, 0.55f);
-        setTxt(m_selInfo, mi.valid ? fmt::format("{:.1f}s  |  {} inputs", mi.frames / Manager::TPS, mi.count)
+        setTxt(m_selInfo, mi.valid ? fmt::format("{:.1f}s  |  {} events", mi.frames / Manager::TPS, mi.count)
                                    : std::string("unreadable (re-record it)"), 260, 0.45f);
     }
 }

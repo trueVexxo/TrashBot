@@ -51,7 +51,7 @@ void Hud::tick(float) {
         std::string s;
         uint32_t f = Manager::frame();
         if (m.state == State::Recording)
-            s = fmt::format("REC {:.1f}s | {} inputs", f / Manager::TPS, m.inputs.size());
+            s = fmt::format("REC {:.1f}s | {} inputs", f / Manager::TPS, m.inputCount());
         else {
             uint32_t t = m.totalFrames();
             s = fmt::format("{} {}%", m.state == State::ReplayPaused ? "PAUSED" : "REPLAY",
