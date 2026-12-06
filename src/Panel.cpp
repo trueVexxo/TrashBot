@@ -125,8 +125,8 @@ bool Panel::init(PauseLayer* pause) {
     m_input->setScale(0.85f);
     m_input->setPosition({12 + 250 * 0.85f / 2, 102});
     m_root->addChild(m_input, 4);
-    m_input->getInputNode()->setTouchPriority(-600);
-
+    // m_input->getInputNode()->setTouchPriority(-600);
+    if (auto node = m_input->getChildByType<CCTextInputNode>(0)) node->setTouchPriority(-600);
     // macro selector
     addBtn(m_menu, this, menu_selector(Panel::onButton), "<", 24, 24, {24, 74}, PREV);
     addBtn(m_menu, this, menu_selector(Panel::onButton), ">", 24, 24, {W - 24, 74}, NEXT);
