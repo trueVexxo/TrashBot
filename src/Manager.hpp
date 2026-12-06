@@ -1,6 +1,7 @@
 #pragma once
 #include <Geode/Geode.hpp>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -16,9 +17,11 @@ struct Input {
     bool down;
     bool p1;
     uint8_t sub = 0;  // which processCommands call inside this step (0..7)
+    // "frame fix": player state when the input happened (x is NaN when unknown)
+    float x = NAN, y = 0.f, rot = 0.f, yv = 0.f;
 };
 
-// Chunked storage: no big reallocations/copies, 8 bytes per input, no fixed limit.
+// Chunked storage: no big reallocations/copies, 24 bytes per input, no fixed limit.
 class InputStore {
 public:
     static constexpr size_t CHUNK = 1 << 15;  // 32768 inputs = 256 KB per chunk
@@ -75,6 +78,7 @@ public:
     bool died = false;
     bool wantRestart = false;
     bool pauseOpen = false;
+    bool fixOn = true;  // apply recorded player state during replay
     bool scaledByUs = false;
     bool inCommands = false;
     int lastProgress = -1;
@@ -109,7 +113,7 @@ public:
     void reset();
 
     // game hooks
-    bool onButton(bool down, int button, bool p1);  // false = swallow the input
+    bool onButton(GJBaseGameLayer* gl, bool down, int button, bool p1);  // false = swallow the input
     void onReset(int frame);
     void onComplete();
     void dispatch(GJBaseGameLayer* gl);
@@ -118,6 +122,7 @@ public:
     bool saveMacro(std::string const& name, std::string* savedAs = nullptr);
     bool loadMacro(std::string const& name);
     bool deleteMacro(std::string const& name);
+    int deleteAllMacros();
     std::vector<MacroInfo> list();
 
     static void error(std::string const& msg);

@@ -19,7 +19,7 @@ class $modify(TBGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& m = tb::Manager::get();
         if (m.state != tb::State::Idle && isPlay(this)) {
-            if (!m.onButton(down, button, isPlayer1)) return;
+            if (!m.onButton(this, down, button, isPlayer1)) return;
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
@@ -54,6 +54,13 @@ class $modify(TBPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        // Respawning from a practice checkpoint cannot be reproduced exactly from frame 0, so while
+        // a macro is being recorded/replayed every respawn goes back to the start instead.
+        auto& m = tb::Manager::get();
+        bool exact = m.pendingMode != tb::State::Idle || m.state == tb::State::Replaying ||
+                     m.state == tb::State::ReplayPaused ||
+                     (m.state == tb::State::Recording && !m.flag("practiceCp"));
+        if (exact) this->removeAllCheckpoints();
         PlayLayer::resetLevel();
         tb::Manager::get().onReset(m_gameState.m_currentProgress);
     }

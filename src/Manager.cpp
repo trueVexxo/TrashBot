@@ -12,15 +12,28 @@ namespace fs = std::filesystem;
 namespace tb {
 namespace {
 
-constexpr char MAGIC[4] = {'T', 'B', 'M', '1'};
+constexpr char MAGIC[4] = {'T', 'B', 'M', '2'};
 constexpr size_t HEADER = 16;  // magic + level + frames + count
-constexpr size_t ENTRY = 5;    // frame(u32) + code(u8)
+constexpr size_t ENTRY = 21;   // frame(u32) + code(u8) + x,y,rot,yvel (4 floats)
 
 void put32(std::vector<uint8_t>& b, uint32_t v) {
     for (int i = 0; i < 4; i++) b.push_back((v >> (8 * i)) & 0xFF);
 }
+float getF(uint8_t const* p);
+void putF(std::vector<uint8_t>& b, float v);
 uint32_t get32(uint8_t const* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+float getF(uint8_t const* p) {
+    uint32_t u = get32(p);
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+void putF(std::vector<uint8_t>& b, float v) {
+    uint32_t u;
+    std::memcpy(&u, &v, 4);
+    put32(b, u);
 }
 uint32_t fnvUpdate(uint32_t h, uint8_t const* p, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
@@ -47,7 +60,7 @@ std::string sanitize(std::string const& in) {
 }
 
 bool defFlag(char const* k) {
-    return !std::strcmp(k, "autoRestart") || !std::strcmp(k, "recInfo") || !std::strcmp(k, "confirm");
+    return !std::strcmp(k, "autoRestart") || !std::strcmp(k, "recInfo") || !std::strcmp(k, "confirm") || !std::strcmp(k, "frameFix");
 }
 
 uint32_t levelId(PlayLayer* pl) {
@@ -109,7 +122,8 @@ bool loadFile(fs::path const& path, InputStore& out, uint32_t& level, uint32_t& 
             uint8_t btn = code & 7;
             if (btn < 1 || btn > 3 || fr < prev) { err = "Invalid input data"; return false; }
             prev = fr;
-            out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1), uint8_t((code >> 5) & 7)});
+            out.push_back({fr, btn, bool((code >> 3) & 1), bool((code >> 4) & 1), uint8_t((code >> 5) & 7),
+                           getF(p + 5), getF(p + 9), getF(p + 13), getF(p + 17)});
         }
         done += n;
     }
@@ -213,6 +227,7 @@ bool Manager::armReplay() {
     if (inputs.empty()) { error("No macro loaded"); return false; }
     if (macroLevel && macroLevel != levelId(pl)) { error("Macro belongs to another level"); return false; }
     pendingMode = State::Replaying;
+    fixOn = flag("frameFix");
     return true;
 }
 
@@ -274,7 +289,7 @@ void Manager::reset() {
 }
 
 // ---------------------------------------------------------------- game hooks
-bool Manager::onButton(bool down, int button, bool p1) {
+bool Manager::onButton(GJBaseGameLayer* gl, bool down, int button, bool p1) {
     bool replaying = state == State::Replaying || state == State::ReplayPaused;
     if (replaying && !injecting) return false;  // user input is ignored while a macro drives the player
     if (button < 0 || button > 3) return true;
@@ -283,7 +298,16 @@ bool Manager::onButton(bool down, int button, bool p1) {
         try {
             uint32_t f = frame();
             uint32_t sub = inCommands ? curSub : (static_cast<int>(f) == lastProgress ? callsAtProgress : 0u);
-            inputs.push_back({f, static_cast<uint8_t>(button), down, p1, static_cast<uint8_t>(std::min<uint32_t>(sub, 7))});
+            Input in{f, static_cast<uint8_t>(button), down, p1, static_cast<uint8_t>(std::min<uint32_t>(sub, 7))};
+            PlayerObject* pl = gl ? (p1 ? gl->m_player1 : gl->m_player2) : nullptr;
+            if (pl) {
+                auto pos = pl->getPosition();
+                in.x = pos.x;
+                in.y = pos.y;
+                in.rot = pl->getRotation();
+                in.yv = static_cast<float>(pl->m_yVelocity);
+            }
+            inputs.push_back(in);
         } catch (std::bad_alloc const&) {
             state = State::Idle;
             error("Out of memory - recording stopped (you can still save)");
@@ -348,6 +372,15 @@ void Manager::dispatch(GJBaseGameLayer* gl) {
         auto const& in = inputs[replayIndex];
         if (((uint64_t(in.frame) << 8) | in.sub) > cur) break;
         replayIndex++;
+        if (fixOn && !std::isnan(in.x)) {
+            // snap the player to the recorded state (fixes practice-mode / checkpoint drift)
+            PlayerObject* pl = in.p1 ? gl->m_player1 : gl->m_player2;
+            if (pl) {
+                pl->setPosition({in.x, in.y});
+                pl->setRotation(in.rot);
+                pl->m_yVelocity = in.yv;
+            }
+        }
         gl->handleButton(in.down, in.button, in.p1);
     }
     injecting = false;
@@ -388,6 +421,10 @@ bool Manager::saveMacro(std::string const& rawName, std::string* savedAs) {
             auto const& in = inputs[i];
             put32(chunk, in.frame);
             chunk.push_back(uint8_t((in.button & 7) | (in.down ? 8 : 0) | (in.p1 ? 16 : 0) | ((in.sub & 7) << 5)));
+            putF(chunk, in.x);
+            putF(chunk, in.y);
+            putF(chunk, in.rot);
+            putF(chunk, in.yv);
             if (chunk.size() >= 65536 && !(ok = flush())) break;
         }
         if (ok) ok = flush();
@@ -452,6 +489,22 @@ bool Manager::deleteMacro(std::string const& name) {
     if (macroName == name) macroName = "(unsaved)";
     info("Deleted '" + name + "'");
     return true;
+}
+
+int Manager::deleteAllMacros() {
+    int n = 0;
+    std::error_code ec;
+    for (auto const& e : fs::directory_iterator(macroDir(), ec)) {
+        if (ec) break;
+        auto ext = e.path().extension();
+        if (e.is_regular_file() && (ext == ".tbm" || ext == ".tmp")) {
+            std::error_code rec;
+            if (fs::remove(e.path(), rec) && !rec) n++;
+        }
+    }
+    macroName = "(unsaved)";
+    info(fmt::format("Deleted {} macro(s)", n));
+    return n;
 }
 
 std::vector<MacroInfo> Manager::list() {
